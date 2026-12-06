@@ -1,0 +1,250 @@
+# Техникалық құжаттама: EventFlow — Іс-шараларды ұйымдастыру және аналитика жүйесі (Case 18)
+
+## 1. Жобаның жалпы сипаттамасы
+
+**EventFlow** — концерттерді, конференцияларды, форумдарды, хакатондар мен шеберлік сабақтарын ұйымдастыру процестерін автоматтандыруға және бизнес-талдау жүргізуге арналған реляциялық деректер қоры.
+
+### Жүйенің негізгі мақсаты
+* Іс-шаралар өткізілетін орындар мен залдардың сыйымдылығын есепке алу;
+* Іс-шаралар кестесін, мәртебесін және жоспарлы бюджетін басқару;
+* Қатысушыларды тіркеу, билет тарифтері мен квоталарын бақылау, төлемдерді жүргізу;
+* Демеушілік келісімшарттар мен іс-шара шығындарын қадағалау;
+* Қызметкерлердің жүктемесін бөлу және қатысушылардың кері байланысын (рейтингтерін) жинау.
+
+---
+
+## 2. Деректер қорының архитектурасы және нормализация
+
+Деректер қоры **PostgreSQL** ДҚБЖ ортасында `eventflow` схемасында жобаланған және **3-ші нормальды формаға (3NF)** келтірілген:
+* Әр кестеде бірегей бастапқы кілт (**PRIMARY KEY**) бар;
+* Кестелер арасындағы тәуелділіктер сыртқы кілттер (**FOREIGN KEY**) арқылы бекітілген;
+* Деректер дәлдігін сақтау үшін **NOT NULL**, **UNIQUE**, **DEFAULT** және **CHECK** шектеулері қолданылған;
+* Көп-көпке (**M:N**) байланыстары аралық кестелер арқылы шешілген (мысалы, `events` пен `sponsors` арасындағы `event_sponsors` кестесі).
+
+---
+
+## 3. Кестелер сөздігі (15 міндетті кесте)
+
+### 3.1. `event_categories` — Іс-шара санаттары
+Іс-шаралардың бағыттары мен форматтарын сақтайтын анықтамалық кесте.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `category_id` | `SERIAL` | `PRIMARY KEY` | Санаттың бірегей идентификаторы |
+| `category_name` | `VARCHAR(100)` | `NOT NULL` | Санат атауы (Концерттер, Конференциялар, Форумдар) |
+| `description` | `VARCHAR(255)` | — | Санаттың қысқаша сипаттамасы |
+
+---
+
+### 3.2. `venues` — Өткізу алаңдары (Ғимараттар)
+Іс-шаралар өтетін негізгі ғимараттар мен орталықтар тізімі.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `venue_id` | `SERIAL` | `PRIMARY KEY` | Алаңның бірегей идентификаторы |
+| `venue_name` | `VARCHAR(150)` | `NOT NULL` | Алаң атауы |
+| `city` | `VARCHAR(100)` | `NOT NULL` | Орналасқан қаласы |
+| `address` | `VARCHAR(200)` | `NOT NULL` | Нақты мекенжайы |
+| `contact_phone` | `VARCHAR(40)` | — | Байланыс телефоны |
+
+---
+
+### 3.3. `halls` — Залдар
+Әрбір алаңның ішіндегі нақты залдар мен олардың сыйымдылығы.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `hall_id` | `SERIAL` | `PRIMARY KEY` | Залдың бірегей идентификаторы |
+| `venue_id` | `INT` | `NOT NULL`, `FK -> venues` | Алаңға сілтеме |
+| `hall_name` | `VARCHAR(120)` | `NOT NULL` | Зал атауы |
+| `capacity` | `INT` | `NOT NULL`, `CHECK (capacity > 0)` | Максималды адам сыйымдылығы |
+| `floor_no` | `INT` | `NOT NULL`, `DEFAULT 1` | Орналасқан қабаты |
+
+---
+
+### 3.4. `events` — Іс-шаралар
+Жүйенің орталық кестесі: іс-шара атауы, уақыты, мәртебесі және бюджеті.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `event_id` | `SERIAL` | `PRIMARY KEY` | Іс-шараның бірегей идентификаторы |
+| `category_id` | `INT` | `NOT NULL`, `FK -> event_categories` | Санатқа сілтеме |
+| `hall_id` | `INT` | `NOT NULL`, `FK -> halls` | Өткізілетін залға сілтеме |
+| `event_title` | `VARCHAR(200)` | `NOT NULL` | Іс-шараның толық атауы |
+| `start_datetime` | `TIMESTAMP` | `NOT NULL` | Басталу күні мен уақыты |
+| `end_datetime` | `TIMESTAMP` | `NOT NULL`, `CHECK (end > start)` | Аяқталу күні мен уақыты |
+| `event_status` | `VARCHAR(30)` | `NOT NULL`, `CHECK` | Күйі: `planned`, `scheduled`, `completed`, `cancelled` |
+| `planned_budget` | `NUMERIC(14,2)` | `NOT NULL`, `DEFAULT 0.00` | Жоспарланған бюджет сомасы |
+
+---
+
+### 3.5. `participants` — Қатысушылар
+Жүйеде тіркелген қонақтар мен қатысушылар базасы.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `participant_id` | `SERIAL` | `PRIMARY KEY` | Қатысушының бірегей идентификаторы |
+| `full_name` | `VARCHAR(150)` | `NOT NULL` | Аты-жөні |
+| `email` | `VARCHAR(150)` | `NOT NULL`, `UNIQUE` | Электрондық поштасы |
+| `phone` | `VARCHAR(40)` | — | Телефон нөмірі |
+| `company_name` | `VARCHAR(150)` | — | Жұмыс орны немесе компаниясы |
+| `registered_at` | `DATE` | `NOT NULL` | Жүйеге тіркелген күні |
+
+---
+
+### 3.6. `registrations` — Тіркеулер
+Қатысушылардың нақты іс-шараларға берген өтінімдері.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `registration_id` | `SERIAL` | `PRIMARY KEY` | Тіркеудің бірегей идентификаторы |
+| `event_id` | `INT` | `NOT NULL`, `FK -> events` | Іс-шараға сілтеме |
+| `participant_id` | `INT` | `NOT NULL`, `FK -> participants` | Қатысушыға сілтеме |
+| `registration_date` | `TIMESTAMP` | `NOT NULL` | Тіркелген уақыты |
+| `registration_status` | `VARCHAR(30)` | `NOT NULL`, `CHECK` | Мәртебесі: `pending`, `confirmed`, `cancelled` |
+| `notes` | `VARCHAR(255)` | — | Қосымша ескертпелер |
+
+---
+
+### 3.7. `ticket_types` — Билет түрлері (Тарифтер)
+Әр іс-шараға арналған билет санаттары, бағасы және бөлінген квотасы.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `ticket_type_id` | `SERIAL` | `PRIMARY KEY` | Билет түрінің идентификаторы |
+| `event_id` | `INT` | `NOT NULL`, `FK -> events` | Іс-шараға сілтеме |
+| `type_name` | `VARCHAR(80)` | `NOT NULL` | Тариф атауы (Standard, VIP, Delegate) |
+| `price` | `NUMERIC(12,2)` | `NOT NULL`, `CHECK (price >= 0)` | Билет бағасы |
+| `quota_qty` | `INT` | `NOT NULL`, `CHECK (quota_qty > 0)` | Сатылымға бөлінген билет саны |
+
+---
+
+### 3.8. `tickets` — Шығарылған билеттер
+Тіркеу негізінде рәсімделген жеке билеттер.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `ticket_id` | `SERIAL` | `PRIMARY KEY` | Билеттің бірегей идентификаторы |
+| `registration_id` | `INT` | `NOT NULL`, `FK -> registrations` | Тіркеуге сілтеме |
+| `ticket_type_id` | `INT` | `NOT NULL`, `FK -> ticket_types` | Билет түріне сілтеме |
+| `ticket_code` | `VARCHAR(60)` | `NOT NULL`, `UNIQUE` | Билеттің бірегей коды |
+| `issued_at` | `TIMESTAMP` | `NOT NULL` | Билет берілген уақыт |
+| `ticket_status` | `VARCHAR(30)` | `NOT NULL`, `CHECK` | Күйі: `active`, `used`, `refunded`, `cancelled` |
+
+---
+
+### 3.9. `payments` — Төлемдер
+Тіркеулер мен билеттер бойынша қаржылық транзакциялар.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `payment_id` | `SERIAL` | `PRIMARY KEY` | Төлемнің бірегей идентификаторы |
+| `registration_id` | `INT` | `NOT NULL`, `FK -> registrations` | Тіркеуге сілтеме |
+| `amount` | `NUMERIC(12,2)` | `NOT NULL`, `CHECK (amount > 0)` | Төлем сомасы |
+| `payment_method` | `VARCHAR(30)` | `NOT NULL`, `CHECK` | Төлем тәсілі: `card`, `cash`, `bank_transfer`, `kaspi_qr` |
+| `payment_status` | `VARCHAR(30)` | `NOT NULL`, `CHECK` | Төлем мәртебесі: `pending`, `paid`, `refunded`, `failed` |
+| `paid_at` | `TIMESTAMP` | — | Нақты төленген уақыты |
+
+---
+
+### 3.10. `sponsors` — Демеушілер
+Іс-шараларға қаржылық қолдау көрсететін серіктес компаниялар.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `sponsor_id` | `SERIAL` | `PRIMARY KEY` | Демеушінің идентификаторы |
+| `sponsor_name` | `VARCHAR(150)` | `NOT NULL` | Компания атауы |
+| `industry` | `VARCHAR(100)` | — | Қызмет саласы |
+| `contact_email` | `VARCHAR(150)` | — | Байланыс поштасы |
+| `tier` | `VARCHAR(30)` | `NOT NULL`, `CHECK` | Деңгейі: `Bronze`, `Silver`, `Gold`, `Platinum` |
+
+---
+
+### 3.11. `event_sponsors` — Іс-шара демеушілері (M:N байланыс кестесі)
+Іс-шаралар мен демеушілер арасындағы келісімшарттар мен жарна сомалары.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `event_sponsor_id` | `SERIAL` | `PRIMARY KEY` | Жазбаның идентификаторы |
+| `event_id` | `INT` | `NOT NULL`, `FK -> events` | Іс-шараға сілтеме |
+| `sponsor_id` | `INT` | `NOT NULL`, `FK -> sponsors` | Демеушіге сілтеме |
+| `sponsorship_amount` | `NUMERIC(14,2)` | `NOT NULL`, `CHECK (> 0)` | Демеушілік жарна сомасы |
+| `contract_date` | `DATE` | `NOT NULL` | Келісімшарт жасалған күн |
+
+---
+
+### 3.12. `employees` — Қызметкерлер
+Іс-шараларды ұйымдастырушы компания қызметкерлері.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `employee_id` | `SERIAL` | `PRIMARY KEY` | Қызметкердің идентификаторы |
+| `full_name` | `VARCHAR(150)` | `NOT NULL` | Аты-жөні |
+| `position` | `VARCHAR(100)` | `NOT NULL` | Лауазымы |
+| `email` | `VARCHAR(150)` | `NOT NULL`, `UNIQUE` | Корпоративтік поштасы |
+| `hire_date` | `DATE` | `NOT NULL` | Жұмысқа қабылданған күні |
+| `is_active` | `BOOLEAN` | `NOT NULL`, `DEFAULT TRUE` | Белсенділік мәртебесі |
+
+---
+
+### 3.13. `event_expenses` — Іс-шара шығындары
+Әрбір іс-шараны өткізуге жұмсалған нақты шығындар есебі.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `expense_id` | `SERIAL` | `PRIMARY KEY` | Шығын жазбасының идентификаторы |
+| `event_id` | `INT` | `NOT NULL`, `FK -> events` | Іс-шараға сілтеме |
+| `expense_category` | `VARCHAR(80)` | `NOT NULL` | Шығын бабы (Зал жалдау, Дыбыс, Кейтеринг) |
+| `description` | `VARCHAR(255)` | — | Шығын сипаттамасы |
+| `amount` | `NUMERIC(14,2)` | `NOT NULL`, `CHECK (>= 0)` | Шығын сомасы |
+| `incurred_date` | `DATE` | `NOT NULL` | Шығын жасалған күн |
+
+---
+
+### 3.14. `event_staff` — Іс-шара персоналы
+Қызметкерлерді нақты іс-шараларға бекіту және жұмыс сағаттарын есептеу.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `event_staff_id` | `SERIAL` | `PRIMARY KEY` | Жазбаның идентификаторы |
+| `event_id` | `INT` | `NOT NULL`, `FK -> events` | Іс-шараға сілтеме |
+| `employee_id` | `INT` | `NOT NULL`, `FK -> employees` | Қызметкерге сілтеме |
+| `role_on_event` | `VARCHAR(100)` | `NOT NULL` | Іс-шарадағы рөлі |
+| `hours_worked` | `NUMERIC(6,1)` | `NOT NULL`, `DEFAULT 0.0` | Жұмыс істеген сағат саны |
+
+---
+
+### 3.15. `feedback` — Қатысушылар пікірлері мен бағалары
+Аяқталған іс-шаралар бойынша сапаны бағалау кестесі.
+
+| Баған атауы | Деректер типі | Шектеулер | Сипаттамасы |
+|---|---|---|---|
+| `feedback_id` | `SERIAL` | `PRIMARY KEY` | Пікірдің идентификаторы |
+| `event_id` | `INT` | `NOT NULL`, `FK -> events` | Іс-шараға сілтеме |
+| `participant_id` | `INT` | `NOT NULL`, `FK -> participants` | Қатысушыға сілтеме |
+| `rating` | `INT` | `NOT NULL`, `CHECK (1..5)` | 1-ден 5-ке дейінгі баға |
+| `comment` | `TEXT` | — | Мәтіндік пікір |
+| `submitted_at` | `TIMESTAMP` | `NOT NULL` | Пікір қалдырылған уақыт |
+
+---
+
+## 4. Кестелер арасындағы байланыстар (ERD логикасы)
+
+* **1 : M (Бір-көпке):**
+  * `venues` $\rightarrow$ `halls` $\rightarrow$ `events` (бір алаңда бірнеше зал бар, әр залда бірнеше іс-шара өтеді);
+  * `event_categories` $\rightarrow$ `events` (бір санатқа бірнеше іс-шара кіреді);
+  * `events` $\rightarrow$ `ticket_types`, `registrations`, `event_expenses`, `event_staff`, `feedback`;
+  * `participants` $\rightarrow$ `registrations`, `feedback`;
+  * `registrations` $\rightarrow$ `tickets`, `payments`;
+  * `employees` $\rightarrow$ `event_staff`.
+* **M : N (Көп-көпке):**
+  * `events` $\leftrightarrow$ `sponsors` — `event_sponsors` аралық кестесі арқылы байланысады.
+
+---
+
+## 5. SQL файлдарының құрылымы мен орындалу тәртібі
+
+1. `database/01_create_tables.sql` — `eventflow` схемасын және 15 кестені құру (DDL).
+2. `database/02_insert_data.sql` — барлық кестелерді өзара байланысқан тестілік деректермен толтыру (DML).
+3. `database/03_constraints.sql` — сыртқы кілттер (`FOREIGN KEY`), бірегейлік (`UNIQUE`) және логикалық тексерулерді (`CHECK`) қосу.
+4. `queries/01_basic_queries.sql` – `06_business_analysis.sql` — сүзу, агрегаттау, `JOIN`, `CASE`, деректерді жаңарту және аналитикалық есептер.
